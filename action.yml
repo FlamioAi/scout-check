@@ -1,0 +1,93 @@
+name: Flamio Scout check
+description: >-
+  Scout walks the flows a change touches on its deployed preview and answers
+  go or no-go. A broken flow fails the job and the pull request gets the
+  evidence.
+author: Flamio
+branding:
+  icon: check-circle
+  color: orange
+
+inputs:
+  api-key:
+    description: The project's CI key (flmc_…), from Settings → API & MCP → CI keys. Pass it from a secret.
+    required: true
+  url:
+    description: The deployed build to check. Leave empty on a deployment_status event, or on a Vercel repository_dispatch (vercel.deployment.*), to take the deployment's address.
+    required: false
+  tasks:
+    description: Tracker task links, one per line. Without them Scout reads the tasks off the pull request, its branch and its commits.
+    required: false
+  instruction:
+    description: What to check, in words, on top of the tasks.
+    required: false
+  tracked-tasks:
+    description: true also checks every task the project tracks (Settings → Project → Tracked tasks), each on its own pages of the build.
+    required: false
+  login:
+    description: A test account's login, when the flows sit behind a sign-in.
+    required: false
+  password:
+    description: The test account's password. Pass it from a secret.
+    required: false
+  sign-in-url:
+    description: The sign-in page, when Scout cannot find it from the start page.
+    required: false
+  headers:
+    description: >-
+      "Name: value" lines Scout sends to the preview, and only to it — a
+      protected preview's bypass header. Pass the values from secrets.
+    required: false
+  allow-destructive:
+    description: true lets Scout complete flows that change data (orders, sign-ups, payments in test mode). Only on a preview with test data.
+    required: false
+    default: 'false'
+  fail-on:
+    description: >-
+      What fails the job — broken (a task found broken), inconclusive (Scout
+      could not decide, could not start, or the wait ran out), high (a high or
+      critical finding the check lists — one Scout is sure enough of to send on
+      its own; candidates never fail it) — comma-separated, or never.
+      Unset, the project's merge rule decides where it is on (Delivery →
+      Rules), else broken,inconclusive.
+    required: false
+    default: ''
+  timeout-minutes:
+    description: How long the job waits for the verdict. The check goes on after it; a re-run picks it up.
+    required: false
+    default: '30'
+  budget-tokens:
+    description: The most tokens this check may spend. Unset, 500 plus 25 for each task the change names.
+    required: false
+  width:
+    description: desktop, mobile or both.
+    required: false
+    default: desktop
+  comment:
+    description: Keep one comment with the verdict on the pull request.
+    required: false
+    default: 'true'
+  github-token:
+    description: Reads the pull request and writes the comment (needs pull-requests write).
+    required: false
+    default: ${{ github.token }}
+  api-url:
+    description: The Flamio API.
+    required: false
+    default: https://api.flamio.org/api
+
+outputs:
+  verdict:
+    description: passed, failed, inconclusive, reported, skipped — or running when the wait ran out.
+  run-url:
+    description: The run in Flamio — the recording, the path walked, the findings.
+  spent-tokens:
+    description: Flamio tokens the check spent.
+  broken-count:
+    description: Tasks found broken.
+  exit-reason:
+    description: 0 go · 1 broken · 2 could not decide · 3 not started (tokens or budget) · 4 set up wrong.
+
+runs:
+  using: node24
+  main: dist/action.mjs
