@@ -1,0 +1,17 @@
+# Resolves the published tag the way a customer's workflow does and runs it
+# without a CI key: the step must stop with "set up wrong" (exit 4).
+name: Self-test
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  resolves:
+    runs-on: ubuntu-latest
+    steps:
+      - id: scout
+        uses: flamioai/scout-check@v1
+        continue-on-error: true
+        with:
+          api-key: ''
+          url: https://example.com
+      - run: test "${{ steps.scout.outcome }}" = failure
