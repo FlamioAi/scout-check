@@ -132,6 +132,7 @@ function scoutCheckOf(value) {
     verdict: oneOfAt(check, "verdict", ScoutCheckVerdict, where),
     runUrl: stringAt(check, "runUrl", where),
     error: nullableStringAt(check, "error", where),
+    startNotes: stringsAt(check, "startNotes", where),
     tasks: listOf(check["tasks"], `${where}.tasks`).map(
       (task, i) => checkedTaskOf(task, `${where}.tasks[${i}]`)
     ),
@@ -142,9 +143,39 @@ function scoutCheckOf(value) {
     liveIssues: check["liveIssues"] == null ? [] : listOf(check["liveIssues"], `${where}.liveIssues`).map(
       (issue, i) => liveIssueOf(issue, `${where}.liveIssues[${i}]`)
     ),
+    changePages: check["changePages"] == null ? null : changePagesOf(check["changePages"], `${where}.changePages`),
     spentTokens: nullableNumberAt(check, "spentTokens", where),
     alreadyRunning: booleanAt(check, "alreadyRunning", where),
     gate: gateOf(optionalRecordAt(check, "gate", where), `${where}.gate`)
+  };
+}
+function changePagesOf(value, where) {
+  const change = recordOf(value, where);
+  const unmapped = recordOf(change["unmapped"], `${where}.unmapped`);
+  return {
+    pages: listOf(change["pages"], `${where}.pages`).map((item, i) => {
+      const at = `${where}.pages[${i}]`;
+      const page = recordOf(item, at);
+      return {
+        url: stringAt(page, "url", at),
+        known: booleanAt(page, "known", at),
+        files: listOf(page["files"], `${at}.files`).map((entry, j) => {
+          const fileAt = `${at}.files[${j}]`;
+          const file = recordOf(entry, fileAt);
+          return {
+            path: stringAt(file, "path", fileAt),
+            route: stringAt(file, "route", fileAt),
+            scope: booleanAt(file, "scope", fileAt)
+          };
+        })
+      };
+    }),
+    unmapped: Object.fromEntries(
+      Object.keys(unmapped).map((kind) => [
+        kind,
+        numberAt(unmapped, kind, `${where}.unmapped`)
+      ])
+    )
   };
 }
 function checkStartOf(value) {
@@ -511,6 +542,21 @@ const MARKER = {
 };
 const LINE_TEXT_MAX = 300;
 const FINDINGS_SHOWN = 3;
+const CHANGE_PAGES_SHOWN = 5;
+const CHANGE_PAGE_FILES_SHOWN = 3;
+const FILE_KIND_WORDS = {
+  unmatched: "pages Scout has not walked",
+  layout: "layouts with no walked page under them",
+  site_wide: "site-wide",
+  error_page: "error pages",
+  api: "API routes",
+  code: "components and code",
+  style: "styles",
+  test: "tests",
+  asset: "assets",
+  config: "config",
+  docs: "docs"
+};
 const SHORT_SHA = 7;
 const SECOND_MS = 1e3;
 const MINUTE_MS = 6e4;
@@ -625,6 +671,7 @@ function checkBody(check, end, host) {
       ""
     );
   }
+  lines2.push(...changePageLines(check.changePages));
   for (const task of check.tasks) {
     lines2.push(...taskLines(task, check.runUrl, host), "");
   }
@@ -684,6 +731,41 @@ function notCheckedLines(plan) {
       )}`
     )
   ];
+}
+function changePageLines(change) {
+  if (!change) return [];
+  const rest = Object.entries(change.unmapped).flatMap(([kind, n]) => n && n > 0 ? [[kind, n]] : []).sort((a, b) => b[1] - a[1]);
+  const restTotal = rest.reduce((sum, [, n]) => sum + n, 0);
+  if (change.pages.length === 0 && restTotal === 0) return [];
+  const shown = change.pages.slice(0, CHANGE_PAGES_SHOWN);
+  const more = change.pages.length - shown.length;
+  const restLine = restTotal > 0 ? [
+    `${restTotal} changed file${restTotal === 1 ? "" : "s"} name no page by ${restTotal === 1 ? "its" : "their"} path: ${rest.map(
+      ([kind, n]) => `${FILE_KIND_WORDS[kind] ?? escapeText(kind)} ${n}`
+    ).join(", ")}.`
+  ] : [];
+  if (change.pages.length === 0) return [...restLine, ""];
+  return [
+    "**Pages this change touches** — listed first among the pages the checks may start on:",
+    "",
+    ...shown.map((page) => {
+      const hidden = page.files.length - CHANGE_PAGE_FILES_SHOWN;
+      const files = page.files.slice(0, CHANGE_PAGE_FILES_SHOWN).map(
+        (file) => `${escapeText(file.path)}${file.scope ? ` (wraps every page under ${escapeText(file.route)})` : ""}`
+      ).join(", ");
+      return `- ${link(escapeText(pathOf(page.url)), page.url)} ← ${files}${hidden > 0 ? ` and ${hidden} more` : ""}${page.known ? "" : " · new: Scout had not walked it"}`;
+    }),
+    ...more > 0 ? [`- and ${more} more`] : [],
+    ...restLine,
+    ""
+  ];
+}
+function pathOf(url) {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url;
+  }
 }
 function liveLines(issues) {
   if (issues.length === 0) return [];
@@ -1154,6 +1236,7 @@ async function runStep(input2, io) {
   });
   let reported = Promise.resolve();
   let reportedState = null;
+  const warned = /* @__PURE__ */ new Set();
   const ended = await runCheck({
     client,
     body: input2.body,
@@ -1164,6 +1247,10 @@ async function runStep(input2, io) {
     ...io.signal ? { signal: io.signal } : {},
     onAnswer: (check) => {
       io.log(logLine(check));
+      for (const note of check.startNotes.filter((n) => !warned.has(n))) {
+        warned.add(note);
+        io.log(`Warning: ${note}`);
+      }
       const report = io.report;
       const state = progressOf(check);
       if (!report || state === reportedState) return;
@@ -1209,6 +1296,7 @@ function progressOf(check) {
 function exitOf(ended, { failOn, followGate }) {
   switch (ended.kind) {
     case "answered":
+      if (ended.end === CheckEnd.started) return ExitCode.go;
       return (followGate ? exitCodeOfGate(ended.check) : null) ?? exitCodeOf({ kind: "answered", check: ended.check }, failOn);
     case "skipped":
       return ExitCode.go;
